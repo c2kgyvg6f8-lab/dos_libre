@@ -54,6 +54,23 @@ const Detector = (() => {
         collect(bin, w, h, candidates, 'canny');
       }
 
+      // A2. Contours très sensibles (feuille blanche sur bureau clair)
+      cv.Canny(clean, bin, 12, 36);
+      cv.dilate(bin, bin, k3);
+      collect(bin, w, h, candidates, 'canny-faible');
+
+      // P. « Papier » : la zone la plus claire de l'image. Les images sombres et le texte
+      //    sont à l'intérieur de la feuille : on ne garde que le contour extérieur.
+      const t2 = brightThreshold(clean.data);
+      if (t2 > 0) {
+        cv.threshold(clean, bin, t2, 255, cv.THRESH_BINARY);
+        const kBig = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(kSize, kSize));
+        cv.morphologyEx(bin, bin, cv.MORPH_CLOSE, kBig);
+        cv.morphologyEx(bin, bin, cv.MORPH_OPEN, kBig);
+        kBig.delete();
+        collect(bin, w, h, candidates, 'papier', cv.RETR_EXTERNAL);
+      }
+
       // B. Luminosité (feuille claire / fond sombre, ou l'inverse)
       cv.threshold(clean, bin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
       cv.morphologyEx(bin, bin, cv.MORPH_OPEN, k3);
@@ -96,7 +113,33 @@ const Detector = (() => {
       c.final = Math.sqrt(c.score) * Math.pow(c.support, 4) * (1 + 0.1 * Math.min(c.votes, 3));
     }
     good.sort((a, b) => b.final - a.final);
-    return good[0].quad;
+    // Feuille d'imagerie : le bloc d'images forme un rectangle net À L'INTÉRIEUR de la feuille.
+    // On préfère le cadre extérieur s'il est lui aussi bien appuyé sur des bords.
+    const top = good[0];
+    const outer = good
+      .filter((c) => c.area > top.area * 1.08 && c.support >= 0.8 && c.final >= 0.45 * top.final && contains(c.quad, top.quad))
+      .sort((a, b) => b.area - a.area)[0];
+    return (outer || top).quad;
+  }
+
+  function contains(outerQ, innerQ) {
+    return innerQ.every((p) => inside(outerQ, p, 0.01));
+  }
+
+  function inside(q, [x, y], tol) {
+    // point dans le quadrilatère convexe (avec tolérance)
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const [ax, ay] = q[i], [bx, by] = q[(i + 1) % 4];
+      const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+      const len = Math.hypot(bx - ax, by - ay) || 1;
+      const d = cross / len;
+      if (Math.abs(d) <= tol) continue;
+      const sg = Math.sign(d);
+      if (sign && sg !== sign) return false;
+      sign = sg;
+    }
+    return true;
   }
 
   function sideSupport(a, b, ed, w, h) {
@@ -113,9 +156,35 @@ const Detector = (() => {
     return n ? hit / n : 0;
   }
 
-  function collect(bin, w, h, out, method) {
+  /* Seuil « deux fois Otsu » : sépare d'abord le sombre (images, texte, fond foncé) du clair,
+     puis, parmi les pixels clairs, le papier (le plus blanc) du reste. */
+  function brightThreshold(data) {
+    const hist = new Float64Array(256);
+    for (let i = 0; i < data.length; i++) hist[data[i]]++;
+    const t1 = otsu(hist, 0, 255);
+    const t2 = otsu(hist, t1 + 1, 255);
+    return t2 > t1 ? t2 : 0;
+  }
+
+  function otsu(hist, lo, hi) {
+    let total = 0, sum = 0;
+    for (let i = lo; i <= hi; i++) { total += hist[i]; sum += i * hist[i]; }
+    if (!total) return lo;
+    let wB = 0, sumB = 0, best = -1, thr = lo;
+    for (let t = lo; t <= hi; t++) {
+      wB += hist[t]; if (!wB) continue;
+      const wF = total - wB; if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB, mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = t; }
+    }
+    return thr;
+  }
+
+  function collect(bin, w, h, out, method, mode) {
     const contours = new cv.MatVector(), hier = new cv.Mat();
-    cv.findContours(bin, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    cv.findContours(bin, contours, hier, mode === undefined ? cv.RETR_LIST : mode, cv.CHAIN_APPROX_SIMPLE);
     const total = w * h;
     // On ne garde que les plus grands contours (rapidité).
     const list = [];
@@ -133,7 +202,7 @@ const Detector = (() => {
           if (area > total * MIN_AREA && area < total * MAX_AREA && anglesOk(q) && !touchesBorderBadly(q, w, h)) {
             const fill = q.hullArea / area;            // 1 = contour vraiment rectangulaire
             const score = (area / total) * Math.pow(Math.min(fill, 1 / fill), 3);
-            out.push({ quad: orderPoints(q.pts).map(([x, y]) => [x / w, y / h]), score, method });
+            out.push({ quad: orderPoints(q.pts).map(([x, y]) => [x / w, y / h]), score, method, area: area / total });
           }
         }
       }

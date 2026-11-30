@@ -200,6 +200,7 @@ let cvReady = false;
 let stream = null;
 let scanning = false;
 let autoMode = localStorage.getItem('autoMode') !== 'off';
+let pendingQuad = null;
 let smoothed = null;             // cadre lissé, coordonnées normalisées (0–1, origine en haut à gauche)
 let missed = 0;
 let stableSince = 0;
@@ -353,7 +354,7 @@ function loadOpenCV() {
    ===================================================================== */
 async function openScanner() {
   els.home.hidden = true; els.scanner.hidden = false;
-  scanning = true; smoothed = null; missed = 0; stableSince = 0; waitingNewDoc = false; lastCaptured = null;
+  scanning = true; smoothed = null; pendingQuad = null; missed = 0; stableSince = 0; waitingNewDoc = false; lastCaptured = null;
   updateAutoButton(); renderPages();
   setHint('Ouverture de la caméra…');
   try {
@@ -420,6 +421,11 @@ function loop(t) {
 
 function handleDetection(quad) {
   const now = performance.now();
+  if (quad && !smoothed) {
+    // Anti-scintillement : le cadre n'apparaît que si deux analyses de suite sont d'accord.
+    if (!pendingQuad || quadDistance(pendingQuad, quad) > 0.05) { pendingQuad = quad; quad = null; missed = 0; }
+    else pendingQuad = null;
+  } else if (!quad) pendingQuad = null;
   if (quad) {
     missed = 0;
     if (smoothed) {
