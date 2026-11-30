@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Scan Doctolib">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Scan Doctolib</title>
+<style>
+  :root {
+    --yellow: #ffcc00;
+    --bg: #111113;
+    --card: #1e1e21;
+    --text: #f2f2f2;
+    --muted: #9a9aa0;
+    --danger: #ff5a52;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overscroll-behavior: none; }
+  button { font: inherit; border: 0; border-radius: 14px; padding: 14px 16px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .4; }
+  [hidden] { display: none !important; }
+
+  /* ---------- Accueil ---------- */
+  #home { min-height: 100%; padding: calc(var(--safe-top) + 16px) 16px calc(var(--safe-bottom) + 110px); }
+  h1 { font-size: 28px; margin: 8px 0 18px; }
+  label.field { display: block; color: var(--muted); font-size: 14px; margin-bottom: 18px; }
+  label.field input { display: block; width: 100%; margin-top: 6px; padding: 13px 14px; font-size: 17px;
+    border-radius: 12px; border: 1px solid #333; background: var(--card); color: var(--text); }
+  .section-title { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  #pages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .page { position: relative; background: var(--card); border-radius: 10px; padding: 6px; aspect-ratio: 3/4;
+    display: flex; align-items: center; justify-content: center; }
+  .page img { max-width: 100%; max-height: 100%; border-radius: 4px; }
+  .page span { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.7); font-size: 12px;
+    padding: 2px 7px; border-radius: 8px; }
+  #empty { color: var(--muted); text-align: center; padding: 40px 10px; line-height: 1.5; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 10px;
+    padding: 12px 16px calc(var(--safe-bottom) + 12px); background: rgba(17,17,19,.92);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid #2a2a2e; }
+  .bar button { flex: 1; font-size: 17px; }
+  .primary { background: var(--yellow); color: #000; }
+  .secondary { background: #2f6fed; color: #fff; }
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 96px);
+    background: #2c2c30; padding: 10px 16px; border-radius: 12px; font-size: 15px; max-width: 90%;
+    text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,.5); }
+
+  /* ---------- Scanner ---------- */
+  #scanner { position: fixed; inset: 0; background: #000; overflow: hidden; }
+  #video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #video { object-fit: cover; }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .35s; }
+  .scan-top { position: absolute; top: calc(var(--safe-top) + 12px); left: 16px; right: 16px;
+    display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .scan-top .row { width: 100%; display: flex; justify-content: space-between; }
+  .pill { background: rgba(0,0,0,.55); color: #fff; border-radius: 999px; padding: 9px 16px; font-size: 15px; }
+  #hint { background: rgba(0,0,0,.55); color: #fff; border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 16px; }
+  .scan-bottom { position: absolute; left: 0; right: 0; bottom: calc(var(--safe-bottom) + 22px);
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 20px; }
+  #thumb { width: 52px; height: 68px; object-fit: cover; border: 2px solid #fff; border-radius: 6px;
+    background: rgba(0,0,0,.3); justify-self: start; }
+  #thumb:not([src]) { visibility: hidden; }
+  #shutter { width: 74px; height: 74px; border-radius: 50%; background: #fff; border: 6px solid #9a9a9a; padding: 0; }
+  #shutter:active { transform: scale(.93); }
+  #btnDone { justify-self: end; background: var(--yellow); color: #000; border-radius: 999px; padding: 12px 18px; }
+
+  /* ---------- Visionneuse ---------- */
+  #viewer { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column;
+    padding: calc(var(--safe-top) + 10px) 12px calc(var(--safe-bottom) + 12px); }
+  #viewer .imgwrap { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+  #viewer img { max-width: 100%; max-height: 100%; }
+  #viewer .tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 12px; }
+  #viewer .tools button { background: #2a2a2e; color: #fff; padding: 12px 4px; font-size: 14px; }
+  #viewer .tools .del { color: var(--danger); }
+  #viewer .title { text-align: center; color: var(--muted); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<!-- ===================== ACCUEIL ===================== -->
+<main id="home">
+  <h1>Scan Doctolib</h1>
+  <label class="field">Nom du patient (optionnel, pour le nom du fichier)
+    <input id="patient" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="ex. DUPONT Jean">
+  </label>
+  <p class="section-title" id="pagesTitle">Pages</p>
+  <div id="pages"></div>
+  <p id="empty">Aucune page.<br>Touchez <b>Scanner</b> et placez le document devant l'appareil :<br>le cadre jaune apparaît et la photo part toute seule.</p>
+  <div class="bar">
+    <button id="btnScan" class="primary">Scanner</button>
+    <button id="btnPdf" class="secondary" disabled>Enregistrer PDF</button>
+  </div>
+  <div id="toast" hidden></div>
+</main>
+
+<!-- ===================== SCANNER ===================== -->
+<section id="scanner" hidden>
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+  <div id="flash"></div>
+  <div class="scan-top">
+    <div class="row">
+      <button id="btnAuto" class="pill">Auto</button>
+      <span id="count" class="pill">0 page</span>
+    </div>
+    <div id="hint">Démarrage…</div>
+  </div>
+  <div class="scan-bottom">
+    <img id="thumb" alt="">
+    <button id="shutter" aria-label="Prendre la photo"></button>
+    <button id="btnDone">Fermer</button>
+  </div>
+</section>
+
+<!-- ===================== VISIONNEUSE ===================== -->
+<section id="viewer" hidden>
+  <div class="title" id="viewerTitle">Page</div>
+  <div class="imgwrap"><img id="viewerImg" alt=""></div>
+  <div class="tools">
+    <button id="vPrev">◀︎ Avant</button>
+    <button id="vNext">Après ▶︎</button>
+    <button id="vRotate">Pivoter</button>
+    <button id="vDelete" class="del">Supprimer</button>
+    <button id="vClose">Fermer</button>
+  </div>
+</section>
+
+<script>
+'use strict';
+/* =====================================================================
+   Scan Doctolib — version web (iPhone, écran d'accueil)
+   - cadre jaune en direct autour du document (OpenCV.js)
+   - prise automatique quand le document est immobile 1 s
+   - recadrage + redressement (perspective), filtre photo (aucun filtre)
+   - toutes les pages dans un seul PDF A4 → « Enregistrer dans Fichiers »
+   ===================================================================== */
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  home: $('home'), scanner: $('scanner'), viewer: $('viewer'),
+  patient: $('patient'), pages: $('pages'), empty: $('empty'), pagesTitle: $('pagesTitle'),
+  btnScan: $('btnScan'), btnPdf: $('btnPdf'), toast: $('toast'),
+  video: $('video'), overlay: $('overlay'), flash: $('flash'), hint: $('hint'), count: $('count'),
+  btnAuto: $('btnAuto'), thumb: $('thumb'), shutter: $('shutter'), btnDone: $('btnDone'),
+  viewerImg: $('viewerImg'), viewerTitle: $('viewerTitle'),
+};
+
+/* ---------------- Réglages ---------------- */
+const DETECT_WIDTH = 360;        // largeur de l'image analysée en direct (px)
+const DETECT_INTERVAL = 90;      // ms entre deux analyses (~11 / s)
+const STABLE_DELAY = 1000;       // document immobile pendant 1 s → photo auto
+const MAX_MISSED = 6;            // analyses sans document avant d'effacer le cadre
+const CAPTURE_MAX = 2600;        // côté max de la photo traitée (px)
+const OUTPUT_MAX = 2200;         // côté max de la page finale (px)
+const JPEG_QUALITY = 0.82;
+
+/* ---------------- État ---------------- */
+let pages = [];                  // { id, jpg: Uint8Array, w, h, url }
+let cvReady = false;
+let stream = null;
+let scanning = false;
+let autoMode = localStorage.getItem('autoMode') !== 'off';
+let smoothed = null;             // quadrilatère lissé, coordonnées normalisées (0–1, origine en haut à gauche)
+let missed = 0;
+let stableSince = 0;
+let lastCaptured = null;
+let waitingNewDoc = false;
+let capturing = false;
+let lastDetect = 0;
+let viewerIndex = 0;
+
+const detCanvas = document.createElement('canvas');
+const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+
+/* =====================================================================
+   Stockage local (IndexedDB) : les pages survivent si l'iPhone ferme l'app
+   ===================================================================== */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((resolve) => {
+      if (!('indexedDB' in window)) return resolve(null);
+      const req = indexedDB.open('scan-doctolib', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('pages', { keyPath: 'id' });
+      req.onsuccess = () => { this.db = req.result; resolve(this.db); };
+      req.onerror = () => resolve(null);
+    });
+  },
+  tx(mode) { return this.db ? this.db.transaction('pages', mode).objectStore('pages') : null; },
+  saveAll() {
+    const st = this.tx('readwrite'); if (!st) return;
+    st.clear();
+    pages.forEach((p, i) => st.put({ id: p.id, order: i, jpg: p.jpg.buffer.slice(0), w: p.w, h: p.h }));
+  },
+  loadAll() {
+    return new Promise((resolve) => {
+      const st = this.tx('readonly'); if (!st) return resolve([]);
+      const req = st.getAll();
+      req.onsuccess = () => resolve((req.result || []).sort((a, b) => a.order - b.order));
+      req.onerror = () => resolve([]);
+    });
+  },
+};
+
+function makePage(jpg, w, h, id) {
+  return { id: id || (Date.now() + '-' + Math.random().toString(36).slice(2)),
+           jpg, w, h, url: URL.createObjectURL(new Blob([jpg], { type: 'image/jpeg' })) };
+}
+
+/* =====================================================================
+   Accueil
+   ===================================================================== */
+function renderPages() {
+  els.pages.innerHTML = '';
+  pages.forEach((p, i) => {
+    const div = document.createElement('div');
+    div.className = 'page';
+    div.innerHTML = `<img src="${p.url}" alt=""><span>${i + 1}</span>`;
+    div.onclick = () => openViewer(i);
+    els.pages.appendChild(div);
+  });
+  els.empty.hidden = pages.length > 0;
+  els.pagesTitle.textContent = pages.length ? `Pages (${pages.length}) — touchez une page pour la modifier` : 'Pages';
+  els.btnPdf.disabled = pages.length === 0;
+  els.count.textContent = `${pages.length} page${pages.length > 1 ? 's' : ''}`;
+  els.btnDone.textContent = pages.length ? `Terminer (${pages.length})` : 'Fermer';
+}
+
+let toastTimer;
+function toast(msg, ms = 3500) {
+  els.toast.textContent = msg; els.toast.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+
+/* =====================================================================
+   Chargement d'OpenCV (détecteur)
+   ===================================================================== */
+function loadOpenCV() {
+  const s = document.createElement('script');
+  s.src = 'opencv.js';
+  s.async = true;
+  s.onload = () => {
+    const c = window.cv;
+    if (!c) return;
+    // Ne pas faire « await cv » : le module est « thenable » et l'attente ne se termine jamais.
+    const ready = () => {
+      if (cvReady) return;
+      cvReady = true;
+      if (scanning) setHint();
+    };
+    if (c.Mat) ready();
+    else {
+      c.onRuntimeInitialized = ready;
+      const poll = setInterval(() => { if (c.Mat) { clearInterval(poll); ready(); } }, 300);
+    }
+  };
+  s.onerror = () => toast('Détecteur indisponible : vérifiez la connexion internet.');
+  document.body.appendChild(s);
+}
+
+/* =====================================================================
+   Caméra
+   ===================================================================== */
+async function openScanner() {
+  els.home.hidden = true; els.scanner.hidden = false;
+  scanning = true; smoothed = null; missed = 0; stableSince = 0; waitingNewDoc = false; lastCaptured = null;
+  els.thumb.removeAttribute('src');
+  if (pages.length) els.thumb.src = pages[pages.length - 1].url;
+  updateAutoButton(); renderPages();
+  setHint('Ouverture de la caméra…');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+    });
+    els.video.srcObject = stream;
+    await els.video.play();
+    resizeOverlay();
+    setHint();
+    requestAnimationFrame(loop);
+  } catch (e) {
+    console.error(e);
+    setHint('Accès à la caméra refusé');
+    toast("Autorisez l'accès à la caméra (Réglages › Safari › Appareil photo).", 6000);
+  }
+}
+
+function closeScanner() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null; els.video.srcObject = null;
+  els.scanner.hidden = true; els.home.hidden = false;
+  renderPages();
+}
+
+function resizeOverlay() {
+  const r = els.overlay.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  els.overlay.width = Math.round(r.width * dpr);
+  els.overlay.height = Math.round(r.height * dpr);
+}
+window.addEventListener('resize', () => { if (scanning) resizeOverlay(); });
+
+/* Passage des coordonnées normalisées de la vidéo à l'écran (vidéo en « cover »). */
+function videoToOverlay(pt) {
+  const vw = els.video.videoWidth, vh = els.video.videoHeight;
+  const cw = els.overlay.width, ch = els.overlay.height;
+  const s = Math.max(cw / vw, ch / vh);
+  const ox = (cw - vw * s) / 2, oy = (ch - vh * s) / 2;
+  return [ox + pt[0] * vw * s, oy + pt[1] * vh * s];
+}
+
+/* =====================================================================
+   Détection du document
+   ===================================================================== */
+function loop(t) {
+  if (!scanning) return;
+  const v = els.video;
+  if (cvReady && v.readyState >= 2 && v.videoWidth && !capturing && t - lastDetect > DETECT_INTERVAL) {
+    lastDetect = t;
+    const dw = DETECT_WIDTH, dh = Math.round(DETECT_WIDTH * v.videoHeight / v.videoWidth);
+    if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
+    detCtx.drawImage(v, 0, 0, dw, dh);
+    let quad = null;
+    try { quad = findQuad(detCanvas); } catch (e) { console.error(e); }
+    handleDetection(quad);
+  }
+  requestAnimationFrame(loop);
+}
+
+/** Cherche le plus grand quadrilatère convexe (le document). Renvoie 4 points normalisés [tl, tr, br, bl] ou null. */
+function findQuad(canvas) {
+  const src = cv.imread(canvas);
+  const gray = new cv.Mat(), blur = new cv.Mat(), bin = new cv.Mat();
+  try {
+    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
+
+    // 1) contours (Canny) — marche sur la plupart des fonds
+    cv.Canny(blur, bin, 40, 120);
+    const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+    cv.dilate(bin, bin, k);
+    k.delete();
+    let quad = bestQuad(bin, src.cols, src.rows);
+
+    // 2) sinon, seuillage automatique (feuille claire sur fond sombre)
+    if (!quad) {
+      cv.threshold(blur, bin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+      quad = bestQuad(bin, src.cols, src.rows);
+    }
+    return quad;
+  } finally {
+    src.delete(); gray.delete(); blur.delete(); bin.delete();
+  }
+}
+
+function bestQuad(bin, w, h) {
+  const contours = new cv.MatVector(), hier = new cv.Mat();
+  cv.findContours(bin, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+  let best = null, bestArea = 0;
+  const minArea = w * h * 0.12, maxArea = w * h * 0.985;
+  for (let i = 0; i < contours.size(); i++) {
+    const c = contours.get(i);
+    const area = Math.abs(cv.contourArea(c));
+    if (area > minArea && area < maxArea && area > bestArea) {
+      const approx = new cv.Mat();
+      cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
+      if (approx.rows === 4 && cv.isContourConvex(approx)) {
+        const d = approx.data32S;
+        const pts = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
+        if (anglesOk(pts)) { best = pts; bestArea = area; }
+      }
+      approx.delete();
+    }
+    c.delete();
+  }
+  contours.delete(); hier.delete();
+  if (!best) return null;
+  return orderPoints(best).map(([x, y]) => [x / w, y / h]);
+}
+
+function anglesOk(pts) {
+  for (let i = 0; i < 4; i++) {
+    const a = pts[(i + 3) % 4], b = pts[i], c = pts[(i + 1) % 4];
+    const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
+    const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) + 1e-9);
+    const deg = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+    if (deg < 45 || deg > 135) return false;
+  }
+  return true;
+}
+
+/** Ordonne : haut-gauche, haut-droit, bas-droit, bas-gauche. */
+function orderPoints(pts) {
+  const cx = pts.reduce((s, p) => s + p[0], 0) / 4, cy = pts.reduce((s, p) => s + p[1], 0) / 4;
+  const sorted = pts.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  // tri angulaire (sens horaire à l'écran) ; on démarre au point le plus en haut à gauche
+  let start = 0, min = Infinity;
+  sorted.forEach((p, i) => { if (p[0] + p[1] < min) { min = p[0] + p[1]; start = i; } });
+  return [0, 1, 2, 3].map((k) => sorted[(start + k) % 4]);
+}
+
+const quadDistance = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
+const lerpQuad = (a, b, t) => a.map((p, i) => [p[0] + (b[i][0] - p[0]) * t, p[1] + (b[i][1] - p[1]) * t]);
+
+function handleDetection(quad) {
+  const now = performance.now();
+  if (quad) {
+    missed = 0;
+    if (smoothed) {
+      const moved = quadDistance(smoothed, quad);
+      smoothed = moved > 0.15 ? quad : lerpQuad(smoothed, quad, 0.45);
+      if (moved > 0.02) stableSince = now;
+    } else { smoothed = quad; stableSince = now; }
+  } else if (++missed > MAX_MISSED) { smoothed = null; stableSince = 0; }
+
+  // Après une prise : attendre que le document change (retiré ou déplacé).
+  if (waitingNewDoc) {
+    if (!smoothed) waitingNewDoc = false;
+    else if (lastCaptured && quadDistance(smoothed, lastCaptured) > 0.12) { waitingNewDoc = false; stableSince = now; }
+  }
+
+  drawOverlay();
+  setHint();
+  if (autoMode && !capturing && !waitingNewDoc && smoothed && stableSince && now - stableSince >= STABLE_DELAY) {
+    capture();
+  }
+}
+
+function drawOverlay() {
+  const ctx = els.overlay.getContext('2d');
+  ctx.clearRect(0, 0, els.overlay.width, els.overlay.height);
+  if (!smoothed || !els.video.videoWidth) return;
+  const pts = smoothed.map(videoToOverlay);
+  const dpr = window.devicePixelRatio || 1;
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 204, 0, 0.18)';
+  ctx.fill();
+  ctx.lineWidth = 3.5 * dpr;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#ffcc00';
+  ctx.stroke();
+}
+
+function setHint(text) {
+  if (text) { els.hint.textContent = text; return; }
+  if (capturing) return;
+  if (!cvReady) els.hint.textContent = 'Chargement du détecteur…';
+  else if (waitingNewDoc) els.hint.textContent = `Page ${pages.length} enregistrée — page suivante ?`;
+  else if (!smoothed) els.hint.textContent = 'Recherche du document…';
+  else els.hint.textContent = autoMode ? 'Ne bougez plus…' : 'Document détecté';
+}
+
+function updateAutoButton() {
+  els.btnAuto.textContent = autoMode ? '⚡︎ Auto' : '✋ Manuel';
+}
+
+/* =====================================================================
+   Prise de vue, recadrage, redressement
+   ===================================================================== */
+async function capture() {
+  if (capturing || !stream) return;
+  const v = els.video;
+  if (!v.videoWidth) return;
+  capturing = true;
+  setHint('Traitement…');
+  els.flash.style.transition = 'none'; els.flash.style.opacity = '0.85';
+  requestAnimationFrame(() => { els.flash.style.transition = 'opacity .35s'; els.flash.style.opacity = '0'; });
+
+  const quadAtShot = smoothed;
+  try {
+    // 1) image pleine résolution (limitée à CAPTURE_MAX)
+    const s = Math.min(1, CAPTURE_MAX / Math.max(v.videoWidth, v.videoHeight));
+    const full = document.createElement('canvas');
+    full.width = Math.round(v.videoWidth * s); full.height = Math.round(v.videoHeight * s);
+    full.getContext('2d').drawImage(v, 0, 0, full.width, full.height);
+
+    // 2) re-détection plus précise sur la photo (720 px), sinon cadre de l'aperçu
+    let quad = quadAtShot;
+    if (cvReady) {
+      const mid = document.createElement('canvas');
+      const ms = 720 / full.width;
+      mid.width = 720; mid.height = Math.round(full.height * ms);
+      mid.getContext('2d').drawImage(full, 0, 0, mid.width, mid.height);
+      const q = findQuad(mid);
+      if (q && (!quadAtShot || quadDistance(q, quadAtShot) < 0.08)) quad = q;
+      else if (q && !quadAtShot) quad = q;
+    }
+
+    // 3) redressement (ou photo entière si aucun document)
+    const out = (cvReady && quad) ? warp(full, quad) : full;
+
+    // 4) JPEG — filtre photo : aucune retouche des couleurs
+    const blob = await new Promise((r) => out.toBlob(r, 'image/jpeg', JPEG_QUALITY));
+    const jpg = new Uint8Array(await blob.arrayBuffer());
+    const page = makePage(jpg, out.width, out.height);
+    pages.push(page);
+    DB.saveAll();
+    els.thumb.src = page.url;
+    if (navigator.vibrate) navigator.vibrate(30);
+    renderPages();
+    lastCaptured = quadAtShot;
+    waitingNewDoc = !!quadAtShot;
+    stableSince = 0;
+  } catch (e) {
+    console.error(e);
+    toast('La photo a échoué, réessayez.');
+  } finally {
+    capturing = false;
+    setHint();
+  }
+}
+
+function warp(canvas, quad) {
+  const W = canvas.width, H = canvas.height;
+  const p = quad.map(([x, y]) => [x * W, y * H]);
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let ow = Math.max(d(p[0], p[1]), d(p[3], p[2]));
+  let oh = Math.max(d(p[0], p[3]), d(p[1], p[2]));
+  const k = Math.min(1, OUTPUT_MAX / Math.max(ow, oh));
+  ow = Math.round(ow * k); oh = Math.round(oh * k);
+
+  const src = cv.imread(canvas), dst = new cv.Mat();
+  const from = cv.matFromArray(4, 1, cv.CV_32FC2, p.flat());
+  const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, ow, 0, ow, oh, 0, oh]);
+  const M = cv.getPerspectiveTransform(from, to);
+  try {
+    cv.warpPerspective(src, dst, M, new cv.Size(ow, oh), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());
+    const out = document.createElement('canvas');
+    cv.imshow(out, dst);
+    return out;
+  } finally {
+    src.delete(); dst.delete(); from.delete(); to.delete(); M.delete();
+  }
+}
+
+/* =====================================================================
+   Visionneuse : déplacer, pivoter, supprimer
+   ===================================================================== */
+function openViewer(i) {
+  viewerIndex = i;
+  els.viewer.hidden = false;
+  showViewerPage();
+}
+function showViewerPage() {
+  if (!pages.length) { els.viewer.hidden = true; renderPages(); return; }
+  viewerIndex = Math.max(0, Math.min(viewerIndex, pages.length - 1));
+  els.viewerImg.src = pages[viewerIndex].url;
+  els.viewerTitle.textContent = `Page ${viewerIndex + 1} / ${pages.length}`;
+  $('vPrev').disabled = viewerIndex === 0;
+  $('vNext').disabled = viewerIndex === pages.length - 1;
+}
+function movePage(delta) {
+  const j = viewerIndex + delta;
+  if (j < 0 || j >= pages.length) return;
+  [pages[viewerIndex], pages[j]] = [pages[j], pages[viewerIndex]];
+  viewerIndex = j;
+  DB.saveAll(); showViewerPage();
+}
+async function rotatePage() {
+  const p = pages[viewerIndex];
+  const img = new Image();
+  img.src = p.url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = img.naturalHeight; c.height = img.naturalWidth;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', JPEG_QUALITY));
+  const jpg = new Uint8Array(await blob.arrayBuffer());
+  URL.revokeObjectURL(p.url);
+  pages[viewerIndex] = makePage(jpg, c.width, c.height, p.id);
+  DB.saveAll(); showViewerPage();
+}
+function deletePage() {
+  const [p] = pages.splice(viewerIndex, 1);
+  URL.revokeObjectURL(p.url);
+  DB.saveAll(); showViewerPage();
+}
+
+/* =====================================================================
+   PDF (A4, une page par photo, JPEG intégré tel quel)
+   ===================================================================== */
+function buildPdf(list) {
+  const enc = new TextEncoder();
+  const chunks = []; const offsets = []; let pos = 0;
+  const push = (d) => { const b = typeof d === 'string' ? enc.encode(d) : d; chunks.push(b); pos += b.length; };
+  const obj = (n, write) => { offsets[n] = pos; push(`${n} 0 obj\n`); write(); push('\nendobj\n'); };
+
+  push('%PDF-1.4\n'); push(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+  const n = list.length;
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>'));
+  const kids = list.map((_, i) => `${3 + 3 * i} 0 R`).join(' ');
+  obj(2, () => push(`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`));
+
+  list.forEach((p, i) => {
+    const pageNo = 3 + 3 * i, contentNo = pageNo + 1, imgNo = pageNo + 2;
+    const landscape = p.w > p.h;
+    const PW = landscape ? 841.89 : 595.28, PH = landscape ? 595.28 : 841.89;
+    const s = Math.min(PW / p.w, PH / p.h);
+    const dw = p.w * s, dh = p.h * s, x = (PW - dw) / 2, y = (PH - dh) / 2;
+    const content = `q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm /Im${i} Do Q`;
+    obj(pageNo, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] ` +
+      `/Resources << /XObject << /Im${i} ${imgNo} 0 R >> >> /Contents ${contentNo} 0 R >>`));
+    obj(contentNo, () => { push(`<< /Length ${content.length} >>\nstream\n`); push(content); push('\nendstream'); });
+    obj(imgNo, () => {
+      push(`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB ` +
+           `/BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpg.length} >>\nstream\n`);
+      push(p.jpg); push('\nendstream');
+    });
+  });
+
+  const size = 3 + 3 * n;
+  const xref = pos;
+  let table = `xref\n0 ${size}\n0000000000 65535 f \n`;
+  for (let k = 1; k < size; k++) table += String(offsets[k]).padStart(10, '0') + ' 00000 n \n';
+  push(table);
+  push(`trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+function fileName() {
+  const d = new Date(), z = (x) => String(x).padStart(2, '0');
+  const date = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}-${z(d.getMinutes())}-${z(d.getSeconds())}`;
+  const name = els.patient.value.replace(/[\/\\:?%*|"<>]/g, '').trim();
+  return `${name || 'Scan'}_${date}.pdf`;
+}
+
+async function savePdf() {
+  if (!pages.length) return;
+  // Construction synchrone : le partage doit partir directement du toucher (exigence iOS).
+  const file = new File([buildPdf(pages)], fileName(), { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      afterSaved();
+    } catch (e) {
+      if (e.name !== 'AbortError') { console.error(e); download(file); }
+    }
+  } else {
+    download(file);
+  }
+}
+
+function download(file) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  afterSaved();
+}
+
+function afterSaved() {
+  if (confirm('PDF envoyé.\nEffacer les pages pour le patient suivant ?')) {
+    pages.forEach((p) => URL.revokeObjectURL(p.url));
+    pages = []; els.patient.value = '';
+    DB.saveAll(); renderPages();
+    toast('Pages effacées.');
+  }
+}
+
+/* =====================================================================
+   Événements
+   ===================================================================== */
+els.btnScan.onclick = openScanner;
+els.btnPdf.onclick = savePdf;
+els.btnDone.onclick = closeScanner;
+els.shutter.onclick = () => capture();
+els.btnAuto.onclick = () => {
+  autoMode = !autoMode;
+  localStorage.setItem('autoMode', autoMode ? 'on' : 'off');
+  stableSince = smoothed ? performance.now() : 0;
+  updateAutoButton(); setHint();
+};
+$('vPrev').onclick = () => movePage(-1);
+$('vNext').onclick = () => movePage(1);
+$('vRotate').onclick = rotatePage;
+$('vDelete').onclick = deletePage;
+$('vClose').onclick = () => { els.viewer.hidden = true; renderPages(); };
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && scanning) closeScanner();
+});
+
+/* =====================================================================
+   Démarrage
+   ===================================================================== */
+(async function init() {
+  await DB.open();
+  const saved = await DB.loadAll();
+  pages = saved.map((r) => makePage(new Uint8Array(r.jpg), r.w, r.h, r.id));
+  renderPages();
+  loadOpenCV();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
+</script>
+</body>
+</html>
