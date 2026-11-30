@@ -1,6 +1,6 @@
 // Cache hors ligne : l'app (et le détecteur OpenCV, ~10 Mo) n'est téléchargée qu'une fois.
-const CACHE = 'scan-doctolib-v1';
-const FILES = ['./', 'index.html', 'opencv.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const CACHE = 'scan-doctolib-v2';
+const FILES = ['./', 'index.html', 'detector.js', 'opencv.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

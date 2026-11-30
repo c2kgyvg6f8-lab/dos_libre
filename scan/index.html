@@ -77,10 +77,21 @@
     padding: calc(var(--safe-top) + 10px) 12px calc(var(--safe-bottom) + 12px); }
   #viewer .imgwrap { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
   #viewer img { max-width: 100%; max-height: 100%; }
-  #viewer .tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 12px; }
+  #viewer .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
   #viewer .tools button { background: #2a2a2e; color: #fff; padding: 12px 4px; font-size: 14px; }
   #viewer .tools .del { color: var(--danger); }
   #viewer .title { text-align: center; color: var(--muted); margin-bottom: 8px; }
+
+  /* ---------- Recadrage ---------- */
+  #cropper { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; z-index: 10;
+    padding: calc(var(--safe-top) + 10px) 12px calc(var(--safe-bottom) + 12px); }
+  #cropper .title { text-align: center; color: #fff; font-weight: 600; margin-bottom: 4px; }
+  #cropper .sub { text-align: center; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  #cropArea { flex: 1; min-height: 0; position: relative; }
+  #cropCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #cropper .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  #cropper .tools button { background: #2a2a2e; color: #fff; padding: 12px 4px; font-size: 14px; }
+  #cropper .tools .ok { background: var(--yellow); color: #000; }
 </style>
 </head>
 <body>
@@ -128,47 +139,68 @@
     <button id="vPrev">◀︎ Avant</button>
     <button id="vNext">Après ▶︎</button>
     <button id="vRotate">Pivoter</button>
+    <button id="vCrop">Recadrer</button>
     <button id="vDelete" class="del">Supprimer</button>
     <button id="vClose">Fermer</button>
   </div>
 </section>
 
+<!-- ===================== RECADRAGE ===================== -->
+<section id="cropper" hidden>
+  <div class="title">Recadrage</div>
+  <div class="sub">Faites glisser les 4 coins jaunes sur les coins du document</div>
+  <div id="cropArea"><canvas id="cropCanvas"></canvas></div>
+  <div class="tools">
+    <button id="cCancel">Annuler</button>
+    <button id="cAuto">Auto</button>
+    <button id="cFull">Page entière</button>
+    <button id="cOk" class="ok">Valider</button>
+  </div>
+</section>
+
+<script src="detector.js"></script>
 <script>
 'use strict';
 /* =====================================================================
    Scan Doctolib — version web (iPhone, écran d'accueil)
-   - cadre jaune en direct autour du document (OpenCV.js)
+   - cadre jaune en direct autour du document (OpenCV.js, detector.js)
    - prise automatique quand le document est immobile 1 s
-   - recadrage + redressement (perspective), filtre photo (aucun filtre)
-   - toutes les pages dans un seul PDF A4 → « Enregistrer dans Fichiers »
+   - recadrage automatique + recadrage manuel (4 coins à déplacer, loupe)
+   - filtre photo (aucune retouche des couleurs)
+   - toutes les pages dans un seul PDF A4 → feuille de partage
    ===================================================================== */
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  home: $('home'), scanner: $('scanner'), viewer: $('viewer'),
+  home: $('home'), scanner: $('scanner'), viewer: $('viewer'), cropper: $('cropper'),
   patient: $('patient'), pages: $('pages'), empty: $('empty'), pagesTitle: $('pagesTitle'),
   btnScan: $('btnScan'), btnPdf: $('btnPdf'), toast: $('toast'),
   video: $('video'), overlay: $('overlay'), flash: $('flash'), hint: $('hint'), count: $('count'),
   btnAuto: $('btnAuto'), thumb: $('thumb'), shutter: $('shutter'), btnDone: $('btnDone'),
   viewerImg: $('viewerImg'), viewerTitle: $('viewerTitle'),
+  cropCanvas: $('cropCanvas'), cropArea: $('cropArea'),
 };
 
 /* ---------------- Réglages ---------------- */
-const DETECT_WIDTH = 360;        // largeur de l'image analysée en direct (px)
-const DETECT_INTERVAL = 90;      // ms entre deux analyses (~11 / s)
+const DETECT_WIDTH = 400;        // largeur de l'image analysée en direct (px)
+const DETECT_INTERVAL = 120;     // ms minimum entre deux analyses
+const PRECISE_WIDTH = 720;       // largeur utilisée pour la détection précise (photo prise, bouton Auto)
 const STABLE_DELAY = 1000;       // document immobile pendant 1 s → photo auto
-const MAX_MISSED = 6;            // analyses sans document avant d'effacer le cadre
-const CAPTURE_MAX = 2600;        // côté max de la photo traitée (px)
+const MAX_MISSED = 5;            // analyses sans document avant d'effacer le cadre
+const CAPTURE_MAX = 2600;        // côté max de la photo conservée (px)
 const OUTPUT_MAX = 2200;         // côté max de la page finale (px)
 const JPEG_QUALITY = 0.82;
+const FULL_QUAD = [[0, 0], [1, 0], [1, 1], [0, 1]];
 
 /* ---------------- État ---------------- */
-let pages = [];                  // { id, jpg: Uint8Array, w, h, url }
+// page = { id, orig: Uint8Array (photo entière), ow, oh, quad: [[x,y]×4] | null, rot: 0-3,
+//          jpg: Uint8Array (page finale), w, h, url }
+let pages = [];
 let cvReady = false;
 let stream = null;
 let scanning = false;
 let autoMode = localStorage.getItem('autoMode') !== 'off';
-let smoothed = null;             // quadrilatère lissé, coordonnées normalisées (0–1, origine en haut à gauche)
+let smoothed = null;             // cadre lissé, coordonnées normalisées (0–1, origine en haut à gauche)
 let missed = 0;
 let stableSince = 0;
 let lastCaptured = null;
@@ -179,6 +211,9 @@ let viewerIndex = 0;
 
 const detCanvas = document.createElement('canvas');
 const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+const findQuad = (canvas) => Detector.findQuad(canvas);
+const quadDistance = (a, b) => Detector.quadDistance(a, b);
+const lerpQuad = (a, b, t) => a.map((p, i) => [p[0] + (b[i][0] - p[0]) * t, p[1] + (b[i][1] - p[1]) * t]);
 
 /* =====================================================================
    Stockage local (IndexedDB) : les pages survivent si l'iPhone ferme l'app
@@ -198,7 +233,10 @@ const DB = {
   saveAll() {
     const st = this.tx('readwrite'); if (!st) return;
     st.clear();
-    pages.forEach((p, i) => st.put({ id: p.id, order: i, jpg: p.jpg.buffer.slice(0), w: p.w, h: p.h }));
+    pages.forEach((p, i) => st.put({
+      id: p.id, order: i, orig: p.orig.buffer.slice(0), ow: p.ow, oh: p.oh, quad: p.quad, rot: p.rot,
+      jpg: p.jpg.buffer.slice(0), w: p.w, h: p.h,
+    }));
   },
   loadAll() {
     return new Promise((resolve) => {
@@ -210,9 +248,56 @@ const DB = {
   },
 };
 
-function makePage(jpg, w, h, id) {
-  return { id: id || (Date.now() + '-' + Math.random().toString(36).slice(2)),
-           jpg, w, h, url: URL.createObjectURL(new Blob([jpg], { type: 'image/jpeg' })) };
+const blobUrl = (jpg) => URL.createObjectURL(new Blob([jpg], { type: 'image/jpeg' }));
+const newId = () => Date.now() + '-' + Math.random().toString(36).slice(2);
+
+async function canvasToJpeg(canvas, q = JPEG_QUALITY) {
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function jpegToCanvas(jpg) {
+  const url = blobUrl(jpg);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function scaledCopy(canvas, width) {
+  const c = document.createElement('canvas');
+  const k = width / canvas.width;
+  c.width = width; c.height = Math.round(canvas.height * k);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c;
+}
+
+function rotateCanvas(src, quarterTurns) {
+  const t = ((quarterTurns % 4) + 4) % 4;
+  if (!t) return src;
+  const c = document.createElement('canvas');
+  c.width = t % 2 ? src.height : src.width;
+  c.height = t % 2 ? src.width : src.height;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate(t * Math.PI / 2);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+
+/** (Re)fabrique la page finale à partir de la photo entière, du cadre et de la rotation. */
+async function renderPage(p, baseCanvas) {
+  const base = baseCanvas || await jpegToCanvas(p.orig);
+  let out = (p.quad && cvReady) ? warp(base, p.quad) : base;
+  out = rotateCanvas(out, p.rot || 0);
+  const jpg = await canvasToJpeg(out);
+  if (p.url) URL.revokeObjectURL(p.url);
+  p.jpg = jpg; p.w = out.width; p.h = out.height; p.url = blobUrl(jpg);
 }
 
 /* =====================================================================
@@ -232,6 +317,7 @@ function renderPages() {
   els.btnPdf.disabled = pages.length === 0;
   els.count.textContent = `${pages.length} page${pages.length > 1 ? 's' : ''}`;
   els.btnDone.textContent = pages.length ? `Terminer (${pages.length})` : 'Fermer';
+  if (pages.length) els.thumb.src = pages[pages.length - 1].url; else els.thumb.removeAttribute('src');
 }
 
 let toastTimer;
@@ -241,7 +327,7 @@ function toast(msg, ms = 3500) {
 }
 
 /* =====================================================================
-   Chargement d'OpenCV (détecteur)
+   Chargement d'OpenCV
    ===================================================================== */
 function loadOpenCV() {
   const s = document.createElement('script');
@@ -251,11 +337,7 @@ function loadOpenCV() {
     const c = window.cv;
     if (!c) return;
     // Ne pas faire « await cv » : le module est « thenable » et l'attente ne se termine jamais.
-    const ready = () => {
-      if (cvReady) return;
-      cvReady = true;
-      if (scanning) setHint();
-    };
+    const ready = () => { if (!cvReady) { cvReady = true; if (scanning) setHint(); } };
     if (c.Mat) ready();
     else {
       c.onRuntimeInitialized = ready;
@@ -272,8 +354,6 @@ function loadOpenCV() {
 async function openScanner() {
   els.home.hidden = true; els.scanner.hidden = false;
   scanning = true; smoothed = null; missed = 0; stableSince = 0; waitingNewDoc = false; lastCaptured = null;
-  els.thumb.removeAttribute('src');
-  if (pages.length) els.thumb.src = pages[pages.length - 1].url;
   updateAutoButton(); renderPages();
   setHint('Ouverture de la caméra…');
   try {
@@ -307,7 +387,7 @@ function resizeOverlay() {
   els.overlay.width = Math.round(r.width * dpr);
   els.overlay.height = Math.round(r.height * dpr);
 }
-window.addEventListener('resize', () => { if (scanning) resizeOverlay(); });
+window.addEventListener('resize', () => { if (scanning) resizeOverlay(); if (!els.cropper.hidden) drawCrop(); });
 
 /* Passage des coordonnées normalisées de la vidéo à l'écran (vidéo en « cover »). */
 function videoToOverlay(pt) {
@@ -319,97 +399,24 @@ function videoToOverlay(pt) {
 }
 
 /* =====================================================================
-   Détection du document
+   Détection en direct
    ===================================================================== */
 function loop(t) {
   if (!scanning) return;
   const v = els.video;
-  if (cvReady && v.readyState >= 2 && v.videoWidth && !capturing && t - lastDetect > DETECT_INTERVAL) {
+  const paused = capturing || !els.cropper.hidden;
+  if (cvReady && !paused && v.readyState >= 2 && v.videoWidth && t - lastDetect > DETECT_INTERVAL) {
     lastDetect = t;
     const dw = DETECT_WIDTH, dh = Math.round(DETECT_WIDTH * v.videoHeight / v.videoWidth);
     if (detCanvas.width !== dw || detCanvas.height !== dh) { detCanvas.width = dw; detCanvas.height = dh; }
     detCtx.drawImage(v, 0, 0, dw, dh);
     let quad = null;
     try { quad = findQuad(detCanvas); } catch (e) { console.error(e); }
+    lastDetect = performance.now();
     handleDetection(quad);
   }
   requestAnimationFrame(loop);
 }
-
-/** Cherche le plus grand quadrilatère convexe (le document). Renvoie 4 points normalisés [tl, tr, br, bl] ou null. */
-function findQuad(canvas) {
-  const src = cv.imread(canvas);
-  const gray = new cv.Mat(), blur = new cv.Mat(), bin = new cv.Mat();
-  try {
-    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
-
-    // 1) contours (Canny) — marche sur la plupart des fonds
-    cv.Canny(blur, bin, 40, 120);
-    const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
-    cv.dilate(bin, bin, k);
-    k.delete();
-    let quad = bestQuad(bin, src.cols, src.rows);
-
-    // 2) sinon, seuillage automatique (feuille claire sur fond sombre)
-    if (!quad) {
-      cv.threshold(blur, bin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
-      quad = bestQuad(bin, src.cols, src.rows);
-    }
-    return quad;
-  } finally {
-    src.delete(); gray.delete(); blur.delete(); bin.delete();
-  }
-}
-
-function bestQuad(bin, w, h) {
-  const contours = new cv.MatVector(), hier = new cv.Mat();
-  cv.findContours(bin, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-  let best = null, bestArea = 0;
-  const minArea = w * h * 0.12, maxArea = w * h * 0.985;
-  for (let i = 0; i < contours.size(); i++) {
-    const c = contours.get(i);
-    const area = Math.abs(cv.contourArea(c));
-    if (area > minArea && area < maxArea && area > bestArea) {
-      const approx = new cv.Mat();
-      cv.approxPolyDP(c, approx, 0.02 * cv.arcLength(c, true), true);
-      if (approx.rows === 4 && cv.isContourConvex(approx)) {
-        const d = approx.data32S;
-        const pts = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
-        if (anglesOk(pts)) { best = pts; bestArea = area; }
-      }
-      approx.delete();
-    }
-    c.delete();
-  }
-  contours.delete(); hier.delete();
-  if (!best) return null;
-  return orderPoints(best).map(([x, y]) => [x / w, y / h]);
-}
-
-function anglesOk(pts) {
-  for (let i = 0; i < 4; i++) {
-    const a = pts[(i + 3) % 4], b = pts[i], c = pts[(i + 1) % 4];
-    const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
-    const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) + 1e-9);
-    const deg = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
-    if (deg < 45 || deg > 135) return false;
-  }
-  return true;
-}
-
-/** Ordonne : haut-gauche, haut-droit, bas-droit, bas-gauche. */
-function orderPoints(pts) {
-  const cx = pts.reduce((s, p) => s + p[0], 0) / 4, cy = pts.reduce((s, p) => s + p[1], 0) / 4;
-  const sorted = pts.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
-  // tri angulaire (sens horaire à l'écran) ; on démarre au point le plus en haut à gauche
-  let start = 0, min = Infinity;
-  sorted.forEach((p, i) => { if (p[0] + p[1] < min) { min = p[0] + p[1]; start = i; } });
-  return [0, 1, 2, 3].map((k) => sorted[(start + k) % 4]);
-}
-
-const quadDistance = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
-const lerpQuad = (a, b, t) => a.map((p, i) => [p[0] + (b[i][0] - p[0]) * t, p[1] + (b[i][1] - p[1]) * t]);
 
 function handleDetection(quad) {
   const now = performance.now();
@@ -417,8 +424,8 @@ function handleDetection(quad) {
     missed = 0;
     if (smoothed) {
       const moved = quadDistance(smoothed, quad);
-      smoothed = moved > 0.15 ? quad : lerpQuad(smoothed, quad, 0.45);
-      if (moved > 0.02) stableSince = now;
+      smoothed = moved > 0.15 ? quad : lerpQuad(smoothed, quad, 0.5);
+      if (moved > 0.025) stableSince = now;
     } else { smoothed = quad; stableSince = now; }
   } else if (++missed > MAX_MISSED) { smoothed = null; stableSince = 0; }
 
@@ -456,7 +463,7 @@ function setHint(text) {
   if (text) { els.hint.textContent = text; return; }
   if (capturing) return;
   if (!cvReady) els.hint.textContent = 'Chargement du détecteur…';
-  else if (waitingNewDoc) els.hint.textContent = `Page ${pages.length} enregistrée — page suivante ?`;
+  else if (waitingNewDoc) els.hint.textContent = `Page ${pages.length} prise — miniature pour ajuster`;
   else if (!smoothed) els.hint.textContent = 'Recherche du document…';
   else els.hint.textContent = autoMode ? 'Ne bougez plus…' : 'Document détecté';
 }
@@ -466,7 +473,7 @@ function updateAutoButton() {
 }
 
 /* =====================================================================
-   Prise de vue, recadrage, redressement
+   Prise de vue
    ===================================================================== */
 async function capture() {
   if (capturing || !stream) return;
@@ -478,35 +485,26 @@ async function capture() {
   requestAnimationFrame(() => { els.flash.style.transition = 'opacity .35s'; els.flash.style.opacity = '0'; });
 
   const quadAtShot = smoothed;
+  let page = null;
   try {
-    // 1) image pleine résolution (limitée à CAPTURE_MAX)
+    // 1) photo entière (conservée pour pouvoir recadrer plus tard)
     const s = Math.min(1, CAPTURE_MAX / Math.max(v.videoWidth, v.videoHeight));
     const full = document.createElement('canvas');
     full.width = Math.round(v.videoWidth * s); full.height = Math.round(v.videoHeight * s);
     full.getContext('2d').drawImage(v, 0, 0, full.width, full.height);
 
-    // 2) re-détection plus précise sur la photo (720 px), sinon cadre de l'aperçu
-    let quad = quadAtShot;
+    // 2) détection précise sur la photo ; sinon cadre de l'aperçu
+    let quad = null;
     if (cvReady) {
-      const mid = document.createElement('canvas');
-      const ms = 720 / full.width;
-      mid.width = 720; mid.height = Math.round(full.height * ms);
-      mid.getContext('2d').drawImage(full, 0, 0, mid.width, mid.height);
-      const q = findQuad(mid);
+      const q = findQuad(scaledCopy(full, PRECISE_WIDTH));
       if (q && (!quadAtShot || quadDistance(q, quadAtShot) < 0.08)) quad = q;
-      else if (q && !quadAtShot) quad = q;
+      else quad = quadAtShot || q;
     }
 
-    // 3) redressement (ou photo entière si aucun document)
-    const out = (cvReady && quad) ? warp(full, quad) : full;
-
-    // 4) JPEG — filtre photo : aucune retouche des couleurs
-    const blob = await new Promise((r) => out.toBlob(r, 'image/jpeg', JPEG_QUALITY));
-    const jpg = new Uint8Array(await blob.arrayBuffer());
-    const page = makePage(jpg, out.width, out.height);
+    page = { id: newId(), orig: await canvasToJpeg(full, 0.9), ow: full.width, oh: full.height, quad, rot: 0 };
+    await renderPage(page, full);
     pages.push(page);
     DB.saveAll();
-    els.thumb.src = page.url;
     if (navigator.vibrate) navigator.vibrate(30);
     renderPages();
     lastCaptured = quadAtShot;
@@ -519,6 +517,11 @@ async function capture() {
     capturing = false;
     setHint();
   }
+  // Aucun document trouvé : on propose tout de suite le recadrage manuel.
+  if (page && !page.quad) {
+    toast('Document non détecté : placez les coins à la main.');
+    openCropper(page);
+  }
 }
 
 function warp(canvas, quad) {
@@ -528,7 +531,7 @@ function warp(canvas, quad) {
   let ow = Math.max(d(p[0], p[1]), d(p[3], p[2]));
   let oh = Math.max(d(p[0], p[3]), d(p[1], p[2]));
   const k = Math.min(1, OUTPUT_MAX / Math.max(ow, oh));
-  ow = Math.round(ow * k); oh = Math.round(oh * k);
+  ow = Math.max(10, Math.round(ow * k)); oh = Math.max(10, Math.round(oh * k));
 
   const src = cv.imread(canvas), dst = new cv.Mat();
   const from = cv.matFromArray(4, 1, cv.CV_32FC2, p.flat());
@@ -545,7 +548,163 @@ function warp(canvas, quad) {
 }
 
 /* =====================================================================
-   Visionneuse : déplacer, pivoter, supprimer
+   Recadrage manuel : 4 coins à déplacer, loupe, Auto / Page entière
+   ===================================================================== */
+const crop = { page: null, base: null, quad: null, active: -1, finger: null, layout: null };
+
+async function openCropper(page) {
+  crop.page = page;
+  crop.base = await jpegToCanvas(page.orig);
+  crop.quad = (page.quad || [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]).map((p) => p.slice());
+  crop.active = -1; crop.finger = null;
+  els.cropper.hidden = false;
+  requestAnimationFrame(drawCrop);
+}
+
+function closeCropper() {
+  els.cropper.hidden = true;
+  crop.page = null; crop.base = null;
+}
+
+function cropLayout() {
+  const c = els.cropCanvas, r = els.cropArea.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) {
+    c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  }
+  const m = 22 * dpr;                                   // marge : les coins restent attrapables
+  const s = Math.min((c.width - 2 * m) / crop.base.width, (c.height - 2 * m) / crop.base.height);
+  const ox = (c.width - crop.base.width * s) / 2, oy = (c.height - crop.base.height * s) / 2;
+  crop.layout = { s, ox, oy, dpr, iw: crop.base.width * s, ih: crop.base.height * s };
+  return crop.layout;
+}
+
+const toScreen = ([x, y]) => [crop.layout.ox + x * crop.layout.iw, crop.layout.oy + y * crop.layout.ih];
+const toImage = ([sx, sy]) => [
+  Math.min(1, Math.max(0, (sx - crop.layout.ox) / crop.layout.iw)),
+  Math.min(1, Math.max(0, (sy - crop.layout.oy) / crop.layout.ih)),
+];
+
+function drawCrop() {
+  if (!crop.base) return;
+  const L = cropLayout(), c = els.cropCanvas, ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.drawImage(crop.base, L.ox, L.oy, L.iw, L.ih);
+  const pts = crop.quad.map(toScreen);
+
+  // assombrir l'extérieur du cadre
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(L.ox, L.oy, L.iw, L.ih);
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fill('evenodd');
+  ctx.restore();
+
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.lineWidth = 3 * L.dpr; ctx.strokeStyle = '#ffcc00'; ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  pts.forEach(([x, y], i) => {
+    ctx.beginPath();
+    ctx.arc(x, y, (i === crop.active ? 16 : 13) * L.dpr, 0, Math.PI * 2);
+    ctx.fillStyle = i === crop.active ? 'rgba(255,204,0,0.55)' : 'rgba(255,255,255,0.35)';
+    ctx.fill();
+    ctx.lineWidth = 3 * L.dpr; ctx.strokeStyle = '#ffcc00';
+    ctx.stroke();
+  });
+
+  if (crop.active >= 0) drawLoupe(ctx, L, pts[crop.active]);
+}
+
+/* Loupe : agrandit la zone sous le doigt pour placer le coin précisément. */
+function drawLoupe(ctx, L, [px, py]) {
+  const R = 62 * L.dpr, Z = 3;
+  const cx = px < ctx.canvas.width / 2 ? ctx.canvas.width - R - 12 * L.dpr : R + 12 * L.dpr;
+  const cy = R + 12 * L.dpr;
+  const [ix, iy] = toImage([px, py]);
+  const srcHalf = R / Z / L.s;                         // demi-taille de la zone source (px image)
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.closePath();
+  ctx.fillStyle = '#000'; ctx.fill();
+  ctx.clip();
+  ctx.drawImage(crop.base,
+    ix * crop.base.width - srcHalf, iy * crop.base.height - srcHalf, srcHalf * 2, srcHalf * 2,
+    cx - R, cy - R, R * 2, R * 2);
+  // cadre agrandi dans la loupe
+  ctx.beginPath();
+  crop.quad.forEach((q, i) => {
+    const x = cx + (q[0] - ix) * crop.base.width * L.s * Z, y = cy + (q[1] - iy) * crop.base.height * L.s * Z;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.closePath();
+  ctx.lineWidth = 2 * L.dpr; ctx.strokeStyle = '#ffcc00'; ctx.stroke();
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.lineWidth = 3 * L.dpr; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - 10 * L.dpr, cy); ctx.lineTo(cx + 10 * L.dpr, cy);
+  ctx.moveTo(cx, cy - 10 * L.dpr); ctx.lineTo(cx, cy + 10 * L.dpr);
+  ctx.lineWidth = 1.5 * L.dpr; ctx.strokeStyle = '#ff3b30'; ctx.stroke();
+}
+
+function pointerPos(e) {
+  const r = els.cropCanvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  return [(e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr];
+}
+
+els.cropCanvas.addEventListener('pointerdown', (e) => {
+  if (!crop.layout) return;
+  const p = pointerPos(e);
+  let best = -1, bestD = 50 * crop.layout.dpr;
+  crop.quad.map(toScreen).forEach((q, i) => {
+    const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  if (best < 0) return;
+  crop.active = best;
+  const corner = toScreen(crop.quad[best]);
+  crop.finger = [corner[0] - p[0], corner[1] - p[1]];  // le coin garde son écart avec le doigt
+  els.cropCanvas.setPointerCapture(e.pointerId);
+  drawCrop();
+  e.preventDefault();
+});
+els.cropCanvas.addEventListener('pointermove', (e) => {
+  if (crop.active < 0) return;
+  const p = pointerPos(e);
+  crop.quad[crop.active] = toImage([p[0] + crop.finger[0], p[1] + crop.finger[1]]);
+  drawCrop();
+  e.preventDefault();
+});
+const endDrag = () => { if (crop.active >= 0) { crop.active = -1; drawCrop(); } };
+els.cropCanvas.addEventListener('pointerup', endDrag);
+els.cropCanvas.addEventListener('pointercancel', endDrag);
+
+$('cCancel').onclick = closeCropper;
+$('cFull').onclick = () => { crop.quad = FULL_QUAD.map((p) => p.slice()); drawCrop(); };
+$('cAuto').onclick = () => {
+  if (!cvReady) { toast('Détecteur en cours de chargement…'); return; }
+  const q = findQuad(scaledCopy(crop.base, PRECISE_WIDTH));
+  if (q) { crop.quad = q; drawCrop(); toast('Document détecté.', 1500); }
+  else toast('Aucun document détecté : placez les coins à la main.');
+};
+$('cOk').onclick = async () => {
+  const p = crop.page;
+  if (!p) return closeCropper();
+  const isFull = crop.quad.every((q, i) => Math.hypot(q[0] - FULL_QUAD[i][0], q[1] - FULL_QUAD[i][1]) < 0.005);
+  p.quad = isFull ? null : Detector.orderPoints(crop.quad);
+  await renderPage(p, crop.base);
+  DB.saveAll();
+  closeCropper();
+  renderPages();
+  if (!els.viewer.hidden) showViewerPage();
+};
+
+/* =====================================================================
+   Visionneuse : déplacer, pivoter, recadrer, supprimer
    ===================================================================== */
 function openViewer(i) {
   viewerIndex = i;
@@ -569,19 +728,8 @@ function movePage(delta) {
 }
 async function rotatePage() {
   const p = pages[viewerIndex];
-  const img = new Image();
-  img.src = p.url;
-  await img.decode();
-  const c = document.createElement('canvas');
-  c.width = img.naturalHeight; c.height = img.naturalWidth;
-  const ctx = c.getContext('2d');
-  ctx.translate(c.width / 2, c.height / 2);
-  ctx.rotate(Math.PI / 2);
-  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', JPEG_QUALITY));
-  const jpg = new Uint8Array(await blob.arrayBuffer());
-  URL.revokeObjectURL(p.url);
-  pages[viewerIndex] = makePage(jpg, c.width, c.height, p.id);
+  p.rot = ((p.rot || 0) + 1) % 4;
+  await renderPage(p);
   DB.saveAll(); showViewerPage();
 }
 function deletePage() {
@@ -678,6 +826,7 @@ els.btnScan.onclick = openScanner;
 els.btnPdf.onclick = savePdf;
 els.btnDone.onclick = closeScanner;
 els.shutter.onclick = () => capture();
+els.thumb.onclick = () => { if (pages.length && !capturing) openCropper(pages[pages.length - 1]); };
 els.btnAuto.onclick = () => {
   autoMode = !autoMode;
   localStorage.setItem('autoMode', autoMode ? 'on' : 'off');
@@ -687,6 +836,7 @@ els.btnAuto.onclick = () => {
 $('vPrev').onclick = () => movePage(-1);
 $('vNext').onclick = () => movePage(1);
 $('vRotate').onclick = rotatePage;
+$('vCrop').onclick = () => openCropper(pages[viewerIndex]);
 $('vDelete').onclick = deletePage;
 $('vClose').onclick = () => { els.viewer.hidden = true; renderPages(); };
 document.addEventListener('visibilitychange', () => {
@@ -699,7 +849,13 @@ document.addEventListener('visibilitychange', () => {
 (async function init() {
   await DB.open();
   const saved = await DB.loadAll();
-  pages = saved.map((r) => makePage(new Uint8Array(r.jpg), r.w, r.h, r.id));
+  pages = saved.map((r) => {
+    const jpg = new Uint8Array(r.jpg);
+    // pages enregistrées par l'ancienne version : pas de photo entière → la page sert d'original
+    const orig = r.orig ? new Uint8Array(r.orig) : jpg;
+    return { id: r.id, orig, ow: r.ow || r.w, oh: r.oh || r.h, quad: r.orig ? r.quad : null, rot: r.rot || 0,
+             jpg, w: r.w, h: r.h, url: blobUrl(jpg) };
+  });
   renderPages();
   loadOpenCV();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
