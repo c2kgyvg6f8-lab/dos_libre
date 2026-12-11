@@ -817,12 +817,11 @@ function download(file) {
 }
 
 function afterSaved() {
-  if (confirm('PDF envoyé.\nEffacer les pages pour le patient suivant ?')) {
-    pages.forEach((p) => URL.revokeObjectURL(p.url));
-    pages = []; els.patient.value = '';
-    DB.saveAll(); renderPages();
-    toast('Pages effacées.');
-  }
+  // PDF transféré : on efface tout pour passer directement au patient suivant.
+  pages.forEach((p) => URL.revokeObjectURL(p.url));
+  pages = []; els.patient.value = '';
+  DB.saveAll(); renderPages();
+  toast('PDF transféré — pages effacées, prêt pour le patient suivant.', 4000);
 }
 
 /* =====================================================================
