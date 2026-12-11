@@ -49,6 +49,8 @@
   .bar button { flex: 1; font-size: 17px; }
   .primary { background: var(--yellow); color: #000; }
   .secondary { background: #2f6fed; color: #fff; }
+  .version { color: #55555a; font-size: 12px; text-align: center; margin-top: 28px; }
+  .restore { display: block; width: 100%; margin-top: 14px; background: #2a2a2e; color: var(--yellow); font-size: 15px; }
   #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 96px);
     background: #2c2c30; padding: 10px 16px; border-radius: 12px; font-size: 15px; max-width: 90%;
     text-align: center; box-shadow: 0 4px 20px rgba(0,0,0,.5); }
@@ -109,6 +111,8 @@
     <button id="btnScan" class="primary">Scanner</button>
     <button id="btnPdf" class="secondary" disabled>Enregistrer PDF</button>
   </div>
+  <button id="btnRestore" class="restore" hidden></button>
+  <p class="version">Version 5 — effacement automatique après envoi</p>
   <div id="toast" hidden></div>
 </main>
 
@@ -176,7 +180,7 @@ const els = {
   patient: $('patient'), pages: $('pages'), empty: $('empty'), pagesTitle: $('pagesTitle'),
   btnScan: $('btnScan'), btnPdf: $('btnPdf'), toast: $('toast'),
   video: $('video'), overlay: $('overlay'), flash: $('flash'), hint: $('hint'), count: $('count'),
-  btnAuto: $('btnAuto'), thumb: $('thumb'), shutter: $('shutter'), btnDone: $('btnDone'),
+  btnAuto: $('btnAuto'), btnRestore: $('btnRestore'), thumb: $('thumb'), shutter: $('shutter'), btnDone: $('btnDone'),
   viewerImg: $('viewerImg'), viewerTitle: $('viewerTitle'),
   cropCanvas: $('cropCanvas'), cropArea: $('cropArea'),
 };
@@ -196,6 +200,8 @@ const FULL_QUAD = [[0, 0], [1, 0], [1, 1], [0, 1]];
 // page = { id, orig: Uint8Array (photo entière), ow, oh, quad: [[x,y]×4] | null, rot: 0-3,
 //          jpg: Uint8Array (page finale), w, h, url }
 let pages = [];
+let sentPages = [];              // pages du dernier envoi (récupérables jusqu'au patient suivant)
+let sentPatient = '';
 let cvReady = false;
 let stream = null;
 let scanning = false;
@@ -234,10 +240,12 @@ const DB = {
   saveAll() {
     const st = this.tx('readwrite'); if (!st) return;
     st.clear();
-    pages.forEach((p, i) => st.put({
+    const rec = (p, i, sent) => ({
       id: p.id, order: i, orig: p.orig.buffer.slice(0), ow: p.ow, oh: p.oh, quad: p.quad, rot: p.rot,
-      jpg: p.jpg.buffer.slice(0), w: p.w, h: p.h,
-    }));
+      jpg: p.jpg.buffer.slice(0), w: p.w, h: p.h, sent, sentAt: sent ? Date.now() : 0, patient: sent ? sentPatient : '',
+    });
+    pages.forEach((p, i) => st.put(rec(p, i, false)));
+    sentPages.forEach((p, i) => st.put(rec(p, i, true)));
   },
   loadAll() {
     return new Promise((resolve) => {
@@ -314,11 +322,46 @@ function renderPages() {
     els.pages.appendChild(div);
   });
   els.empty.hidden = pages.length > 0;
+  renderRestore();
   els.pagesTitle.textContent = pages.length ? `Pages (${pages.length}) — touchez une page pour la modifier` : 'Pages';
   els.btnPdf.disabled = pages.length === 0;
   els.count.textContent = `${pages.length} page${pages.length > 1 ? 's' : ''}`;
   els.btnDone.textContent = pages.length ? `Terminer (${pages.length})` : 'Fermer';
   if (pages.length) els.thumb.src = pages[pages.length - 1].url; else els.thumb.removeAttribute('src');
+}
+
+/* Envoi du PDF : les pages passent dans « dernier envoi » et l'écran est vidé
+   pour le patient suivant. Elles restent récupérables jusqu'à la prochaine photo. */
+function clearForNextPatient() {
+  sentPages.forEach((p) => URL.revokeObjectURL(p.url));
+  sentPages = pages;
+  sentPatient = els.patient.value;
+  pages = [];
+  els.patient.value = '';
+  DB.saveAll();
+  renderPages();
+}
+
+function restoreSent() {
+  if (!sentPages.length) return;
+  pages = sentPages.concat(pages);
+  if (!els.patient.value) els.patient.value = sentPatient;
+  sentPages = []; sentPatient = '';
+  DB.saveAll();
+  renderPages();
+  toast('Pages récupérées.');
+}
+
+function forgetSent() {
+  if (!sentPages.length) return;
+  sentPages.forEach((p) => URL.revokeObjectURL(p.url));
+  sentPages = []; sentPatient = '';
+}
+
+function renderRestore() {
+  const n = sentPages.length;
+  els.btnRestore.hidden = !n || pages.length > 0;
+  els.btnRestore.textContent = `↺ Envoi annulé ? Récupérer les ${n} page${n > 1 ? 's' : ''} du dernier envoi`;
 }
 
 let toastTimer;
@@ -509,6 +552,7 @@ async function capture() {
 
     page = { id: newId(), orig: await canvasToJpeg(full, 0.9), ow: full.width, oh: full.height, quad, rot: 0 };
     await renderPage(page, full);
+    forgetSent();
     pages.push(page);
     DB.saveAll();
     if (navigator.vibrate) navigator.vibrate(30);
@@ -797,31 +841,26 @@ async function savePdf() {
   // Construction synchrone : le partage doit partir directement du toucher (exigence iOS).
   const file = new File([buildPdf(pages)], fileName(), { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file] });
-      afterSaved();
-    } catch (e) {
-      if (e.name !== 'AbortError') { console.error(e); download(file); }
-    }
+    const sharing = navigator.share({ files: [file] });
+    // L'iPhone signale souvent « annulé » même après un enregistrement réussi (raccourcis,
+    // Fichiers), et peut recharger l'app pendant l'envoi : on efface donc tout de suite.
+    clearForNextPatient();
+    toast('PDF transféré — pages effacées, prêt pour le patient suivant.', 4000);
+    try { await sharing; } catch (e) { if (e.name !== 'AbortError') { console.error(e); download(file, false); } }
   } else {
-    download(file);
+    download(file, true);
   }
 }
 
-function download(file) {
+function download(file, clear) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-  afterSaved();
-}
-
-function afterSaved() {
-  // PDF transféré : on efface tout pour passer directement au patient suivant.
-  pages.forEach((p) => URL.revokeObjectURL(p.url));
-  pages = []; els.patient.value = '';
-  DB.saveAll(); renderPages();
-  toast('PDF transféré — pages effacées, prêt pour le patient suivant.', 4000);
+  if (clear) {
+    clearForNextPatient();
+    toast('PDF transféré — pages effacées, prêt pour le patient suivant.', 4000);
+  }
 }
 
 /* =====================================================================
@@ -829,6 +868,7 @@ function afterSaved() {
    ===================================================================== */
 els.btnScan.onclick = openScanner;
 els.btnPdf.onclick = savePdf;
+els.btnRestore.onclick = restoreSent;
 els.btnDone.onclick = closeScanner;
 els.shutter.onclick = () => capture();
 els.thumb.onclick = () => { if (pages.length && !capturing) openCropper(pages[pages.length - 1]); };
@@ -854,17 +894,22 @@ document.addEventListener('visibilitychange', () => {
 (async function init() {
   await DB.open();
   const saved = await DB.loadAll();
-  pages = saved.map((r) => {
+  const toPage = (r) => {
     const jpg = new Uint8Array(r.jpg);
-    // pages enregistrées par l'ancienne version : pas de photo entière → la page sert d'original
+    // pages enregistrées par une ancienne version : pas de photo entière → la page sert d'original
     const orig = r.orig ? new Uint8Array(r.orig) : jpg;
     return { id: r.id, orig, ow: r.ow || r.w, oh: r.oh || r.h, quad: r.orig ? r.quad : null, rot: r.rot || 0,
              jpg, w: r.w, h: r.h, url: blobUrl(jpg) };
-  });
+  };
+  pages = saved.filter((r) => !r.sent).map(toPage);
+  const recentSent = saved.filter((r) => r.sent && Date.now() - (r.sentAt || 0) < 24 * 3600 * 1000);
+  sentPages = recentSent.map(toPage);
+  sentPatient = recentSent.length ? (recentSent[0].patient || '') : '';
+  if (saved.some((r) => r.sent) && !recentSent.length) DB.saveAll();
   renderPages();
   loadOpenCV();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
   }
 })();
 </script>
